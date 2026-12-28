@@ -1,0 +1,116 @@
+{
+  "sample_data": true,
+  "crm": "hubspot",
+  "phone_country_code": "33",
+  "alert_min_score": 70,
+  "min_minutes_between_replies": 10,
+  "business": {
+    "name": "Toit & Pierre Rénovation",
+    "description": "a roofing and home renovation company in the Paris region",
+    "phone": "+33 1 00 00 00 00"
+  },
+  "owners": [
+    {
+      "name": "Camille Durand",
+      "slack_user_id": "",
+      "hubspot_owner_id": "",
+      "dynamics_user_id": ""
+    },
+    {
+      "name": "Sam Okafor",
+      "slack_user_id": "",
+      "hubspot_owner_id": "",
+      "dynamics_user_id": ""
+    }
+  ],
+  "ai": {
+    "model": "claude-haiku-5-5",
+    "effort": "low"
+  },
+  "classification": {
+    "urgent": "damage or danger happening now that cannot wait a day, such as water coming in, a roof opened by a storm, or falling tiles",
+    "quote_request": "asks for a price, an estimate, a visit or a date for roofing or renovation work",
+    "general_enquiry": "a real question that is not yet a request for work, such as opening hours, areas covered, guarantees, jobs, or an invoice",
+    "spam": "selling something to the company, SEO or crypto offers, phishing, or meaningless text",
+    "scoring": "80 to 100: clear work, soon, with details. 50 to 79: clear work, vague timing or detail. 20 to 49: a question that might lead to work. 11 to 19: a real person, no work likely."
+  },
+  "replies": {
+    "en": {
+      "greeting": "Hello {name},",
+      "greeting_no_name": "Hello,",
+      "about": "Thank you for contacting us about {summary}.",
+      "about_generic": "Thank you for contacting us. We have received your message.",
+      "next_step": "One of our advisers will come back to you within one working day.",
+      "next_step_urgent": "We have marked your message as urgent and alerted our team. If anyone is in danger, please call the emergency services first. You can also reach us on {business_phone}.",
+      "email_subject": "We have received your request, {business}",
+      "email_body": "{greeting}\n\n{about}\n\n{next_step}\n\n{business}\n{business_phone}",
+      "whatsapp_body": "{greeting} {about} {next_step}\n{business}",
+      "template_no_name": "there",
+      "template_generic_need": "your request"
+    },
+    "fr": {
+      "greeting": "Bonjour {name},",
+      "greeting_no_name": "Bonjour,",
+      "about": "Merci de nous avoir contactés au sujet de votre demande : {summary}.",
+      "about_generic": "Merci de nous avoir contactés. Nous avons bien reçu votre message.",
+      "next_step": "Un de nos conseillers reviendra vers vous sous un jour ouvré.",
+      "next_step_urgent": "Votre message est marqué comme urgent et notre équipe est alertée. En cas de danger, appelez d'abord les secours. Vous pouvez aussi nous joindre au {business_phone}.",
+      "email_subject": "Nous avons bien reçu votre demande, {business}",
+      "email_body": "{greeting}\n\n{about}\n\n{next_step}\n\n{business}\n{business_phone}",
+      "whatsapp_body": "{greeting} {about} {next_step}\n{business}",
+      "template_no_name": "à vous",
+      "template_generic_need": "votre demande"
+    }
+  },
+  "whatsapp": {
+    "enabled": true,
+    "reply_template": "lead_received",
+    "repeat_need": true
+  },
+  "followup": {
+    "first_hours": 24,
+    "final_hours": 72
+  },
+  "recovery": {
+    "stale_minutes": 10,
+    "max_attempts": 3,
+    "limit": 5
+  },
+  "tally_labels": {
+    "name": [
+      "name",
+      "nom"
+    ],
+    "email": [
+      "email",
+      "e-mail",
+      "courriel"
+    ],
+    "whatsapp_opt_in": [
+      "whatsapp"
+    ],
+    "phone": [
+      "phone",
+      "téléphone",
+      "telephone"
+    ],
+    "postcode": [
+      "postcode",
+      "postal",
+      "zip"
+    ],
+    "message": [
+      "message",
+      "project",
+      "projet",
+      "help",
+      "besoin"
+    ]
+  },
+  "site": {
+    "title": "Roofing and renovation, done once",
+    "intro": "Tell us what is going on with your home. You will get an answer in under a minute, in English or French.",
+    "message_label": "What do you need? / Quel est votre besoin ?",
+    "tally_form_id": ""
+  }
+}

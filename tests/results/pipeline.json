@@ -1,0 +1,11 @@
+{
+  "measured_at": "2026-12-28T21:05:15.948Z",
+  "environment": "local n8n against the sandbox, AI and vendor delays not included",
+  "enquiries": 20,
+  "leads_lost": 0,
+  "duplicate_contacts": 0,
+  "replies_sent": 16,
+  "call_needed_alerts": 1,
+  "median_reply_seconds": 2.6,
+  "slowest_reply_seconds": 3.2
+}

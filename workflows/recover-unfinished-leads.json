@@ -1,0 +1,252 @@
+{
+  "id": "leadflowRecover1",
+  "name": "LeadFlow: Recover unfinished leads",
+  "active": false,
+  "nodes": [
+    {
+      "id": "leadflowRecover1-1",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/5 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "leadflowRecover1-2",
+      "name": "Settings",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowConfig01"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowRecover1-3",
+      "name": "Ask for unfinished",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ---- this step ----\nconst { config } = $input.first().json;\nreturn [{ json: { config, request: { service: 'sheets', method: 'POST', body: { action: 'claim_recovery', ...config.recovery } } } }];"
+      }
+    },
+    {
+      "id": "leadflowRecover1-4",
+      "name": "Claim unfinished",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowHttp0001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowRecover1-5",
+      "name": "Unfinished leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n\n// ---- this step ----\nconst r = $input.first().json;\nif (!r.ok) throw new Error('Recovery check failed: ' + r.error);\nconst { config } = $('Settings').first().json;\nreturn [...r.data.leads.map((lead) => ({ json: { config, lead, recovery: true, gave_up: false } })),\n  ...r.data.exhausted.map((lead) => ({ json: { config, lead, gave_up: true, alert: errorAlert('a lead could not be processed after several tries', 'Please handle it by hand', lead, config) } }))];"
+      }
+    },
+    {
+      "id": "leadflowRecover1-6",
+      "name": "Gave up",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Gave up",
+              "leftValue": "={{ $json.gave_up }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowRecover1-7",
+      "name": "Alert staff",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowAlert001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowRecover1-8",
+      "name": "Qualify and answer",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowProcess1"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Ask for unfinished",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for unfinished": {
+      "main": [
+        [
+          {
+            "node": "Claim unfinished",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim unfinished": {
+      "main": [
+        [
+          {
+            "node": "Unfinished leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unfinished leads": {
+      "main": [
+        [
+          {
+            "node": "Gave up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gave up": {
+      "main": [
+        [
+          {
+            "node": "Alert staff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Qualify and answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "leadflowErrors01"
+  }
+}

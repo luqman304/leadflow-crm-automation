@@ -1,0 +1,116 @@
+{
+  "sample_data": true,
+  "crm": "dynamics",
+  "phone_country_code": "33",
+  "alert_min_score": 70,
+  "min_minutes_between_replies": 10,
+  "business": {
+    "name": "Clinique Lumière",
+    "description": "a dental clinic in Lyon",
+    "phone": "+33 4 00 00 00 00"
+  },
+  "owners": [
+    {
+      "name": "Reception Desk",
+      "slack_user_id": "",
+      "hubspot_owner_id": "",
+      "dynamics_user_id": ""
+    },
+    {
+      "name": "Patient Coordinator",
+      "slack_user_id": "",
+      "hubspot_owner_id": "",
+      "dynamics_user_id": ""
+    }
+  ],
+  "ai": {
+    "model": "claude-haiku-5-5",
+    "effort": "low"
+  },
+  "classification": {
+    "urgent": "the person says it is an emergency or asks to be seen today. Do not judge symptoms; go only by what the person asks for",
+    "quote_request": "asks for an appointment, a price or an estimate for a treatment",
+    "general_enquiry": "a real question that is not a booking or price request, such as opening hours, documents, insurance or parking",
+    "spam": "selling something to the clinic, SEO or crypto offers, phishing, or meaningless text",
+    "scoring": "80 to 100: wants an appointment soon, with details. 50 to 79: wants an appointment or price, vague timing. 20 to 49: a question that might lead to an appointment. 11 to 19: a real person, no appointment likely."
+  },
+  "replies": {
+    "en": {
+      "greeting": "Hello {name},",
+      "greeting_no_name": "Hello,",
+      "about": "Thank you for contacting us. We have received your message.",
+      "about_generic": "Thank you for contacting us. We have received your message.",
+      "next_step": "Our reception team will come back to you within one working day.",
+      "next_step_urgent": "We have alerted our reception team. This mailbox cannot give medical advice. If you need help right now, call 15 or 112. You can also reach us on {business_phone}.",
+      "email_subject": "We have received your request, {business}",
+      "email_body": "{greeting}\n\n{about}\n\n{next_step}\n\n{business}\n{business_phone}",
+      "whatsapp_body": "{greeting} {about} {next_step}\n{business}",
+      "template_no_name": "there",
+      "template_generic_need": "your request"
+    },
+    "fr": {
+      "greeting": "Bonjour {name},",
+      "greeting_no_name": "Bonjour,",
+      "about": "Merci de nous avoir contactés. Nous avons bien reçu votre message.",
+      "about_generic": "Merci de nous avoir contactés. Nous avons bien reçu votre message.",
+      "next_step": "Notre accueil reviendra vers vous sous un jour ouvré.",
+      "next_step_urgent": "Notre accueil est alerté. Cette messagerie ne peut pas donner d'avis médical. Si vous avez besoin d'aide immédiatement, appelez le 15 ou le 112. Vous pouvez aussi nous joindre au {business_phone}.",
+      "email_subject": "Nous avons bien reçu votre demande, {business}",
+      "email_body": "{greeting}\n\n{about}\n\n{next_step}\n\n{business}\n{business_phone}",
+      "whatsapp_body": "{greeting} {about} {next_step}\n{business}",
+      "template_no_name": "à vous",
+      "template_generic_need": "votre demande"
+    }
+  },
+  "whatsapp": {
+    "enabled": true,
+    "reply_template": "lead_received",
+    "repeat_need": false
+  },
+  "followup": {
+    "first_hours": 24,
+    "final_hours": 72
+  },
+  "recovery": {
+    "stale_minutes": 10,
+    "max_attempts": 3,
+    "limit": 5
+  },
+  "tally_labels": {
+    "name": [
+      "name",
+      "nom"
+    ],
+    "email": [
+      "email",
+      "e-mail",
+      "courriel"
+    ],
+    "whatsapp_opt_in": [
+      "whatsapp"
+    ],
+    "phone": [
+      "phone",
+      "téléphone",
+      "telephone"
+    ],
+    "postcode": [
+      "postcode",
+      "postal",
+      "zip"
+    ],
+    "message": [
+      "message",
+      "project",
+      "projet",
+      "help",
+      "besoin"
+    ]
+  },
+  "site": {
+    "title": "Dental care in Lyon",
+    "intro": "Ask for an appointment or a price. You will get an answer in under a minute, in English or French. Please do not send medical details here.",
+    "message_label": "What do you need? / Quel est votre besoin ?",
+    "tally_form_id": ""
+  }
+}

@@ -1,0 +1,244 @@
+{
+  "id": "leadflowIntake01",
+  "name": "LeadFlow: Save raw lead",
+  "active": false,
+  "nodes": [
+    {
+      "id": "leadflowIntake01-1",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "leadflowIntake01-2",
+      "name": "Stable id",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "value": "={{ $json.lead.source + ':' + $json.lead.message_id }}",
+        "dataPropertyName": "hash",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "leadflowIntake01-3",
+      "name": "Raw row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Turns each intake format into one lead shape. Pure functions: no network, no n8n.\n\nfunction cleanText(value, max) {\n  return String(value === undefined || value === null ? '' : value)\n    .replace(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f]/g, '').trim().slice(0, max);\n}\n\nfunction cleanEmail(value) {\n  const email = cleanText(value, 254).toLowerCase();\n  return /^[^\\s@<>\",;]+@[^\\s@<>\"',;]+\\.[^\\s@<>\"',;]{2,}$/.test(email) ? email : '';\n}\n\n/** E.164, or an empty string when the number cannot be a real phone number. */\nfunction cleanPhone(value, countryCode) {\n  const raw = cleanText(value, 40);\n  let digits = raw.replace(/\\D/g, '');\n  if (!digits) return '';\n  if (raw.startsWith('+')) digits = digits.replace(new RegExp('^' + countryCode + '0'), countryCode);\n  else if (digits.startsWith('00')) digits = digits.slice(2);\n  else if (digits.startsWith('0')) digits = countryCode + digits.slice(1);\n  else if (!digits.startsWith(countryCode)) digits = countryCode + digits;\n  return digits.length >= 8 && digits.length <= 15 ? '+' + digits : '';\n}\n\nfunction truthy(value) {\n  if (Array.isArray(value)) return value.length > 0 && value.some(truthy);\n  return value === true || /^(true|yes|on|1|oui)$/i.test(String(value || ''));\n}\n\n/** Tally sends a list of labelled fields. Question labels are matched through config.tally_labels. */\nfunction fromTally(body, config) {\n  const lead = {};\n  for (const field of (body.data && body.data.fields) || []) {\n    const label = String(field.label || '').toLowerCase();\n    for (const [name, words] of Object.entries(config.tally_labels)) {\n      if (lead[name] !== undefined || !words.some((w) => label.includes(w))) continue;\n      let value = field.value;\n      if (Array.isArray(value) && field.options) {\n        value = value.map((id) => (field.options.find((o) => o.id === id) || {}).text).filter(Boolean).join(', ');\n        if (name === 'whatsapp_opt_in') value = Boolean(value);\n      }\n      lead[name] = value;\n      break;\n    }\n  }\n  lead.submission_id = (body.data && (body.data.submissionId || body.data.responseId)) || body.eventId;\n  return lead;\n}\n\nfunction normaliseForm(body, config, now) {\n  const isTally = body && body.eventType === 'FORM_RESPONSE';\n  const input = isTally ? fromTally(body, config) : body || {};\n  const lead = {\n    source: isTally ? 'tally_form' : 'web_form',\n    message_id: cleanText(input.submission_id, 80),\n    received_at: now,\n    name: cleanText(input.name, 120),\n    email: cleanEmail(input.email),\n    phone: cleanPhone(input.phone, config.phone_country_code),\n    message: cleanText(input.message, 4000),\n    postcode: cleanText(input.postcode, 12),\n    whatsapp_opt_in: truthy(input.whatsapp_opt_in),\n    sample_data: truthy(input.sample_data),\n  };\n  // A field people never see. Only bots fill it in.\n  const isBot = Boolean(cleanText(input.website, 200));\n  const problems = [];\n  if (!lead.message_id) problems.push('submission_id is missing');\n  if (!lead.message) problems.push('message is empty');\n  if (!lead.email && !lead.phone) problems.push('no usable email or phone');\n  if (isBot) Object.assign(lead, { status: 'spam', category: 'spam', score: 1, reason: 'Hidden form field was filled in' });\n  // An empty submission holds nothing to save. Anything with content is kept, even without contact details.\n  return { lead, problems, is_bot: isBot, reject: !lead.message_id || (!lead.message && !lead.email && !lead.phone) };\n}\n\nfunction normaliseWhatsApp(body, config, now) {\n  const leads = [];\n  for (const entry of (body && body.entry) || []) {\n    for (const change of entry.changes || []) {\n      const value = change.value || {};\n      for (const message of value.messages || []) {\n        const contact = (value.contacts || []).find((c) => c.wa_id === message.from) || {};\n        const text = (message.text && message.text.body) || (message.button && message.button.text) ||\n          (message[message.type] && message[message.type].caption) || '[' + message.type + ' message]';\n        leads.push({\n          source: 'whatsapp',\n          message_id: cleanText(message.id, 200),\n          received_at: now,\n          name: cleanText(contact.profile && contact.profile.name, 120),\n          email: '',\n          phone: cleanPhone('+' + message.from, config.phone_country_code),\n          message: cleanText(text, 4000),\n          postcode: '',\n          whatsapp_opt_in: true,\n          sample_data: Boolean(config.sample_data),\n        });\n      }\n    }\n  }\n  return leads;\n}\n\nfunction uuidFromHash(hex) {\n  const h = String(hex).toLowerCase();\n  return [h.slice(0, 8), h.slice(8, 12), '5' + h.slice(13, 16),\n    ((parseInt(h[16], 16) & 3) | 8).toString(16) + h.slice(17, 20), h.slice(20, 32)].join('-');\n}\n\n\n// ---- this step ----\nconst { config, lead, hash } = $input.first().json;\nlead.lead_id = uuidFromHash(hash);\nreturn [{ json: { config, lead, request: { service: 'sheets', method: 'POST', repeatable: true, body: {\n  action: 'save_raw', lead, crm_system: config.crm, min_minutes_between_replies: config.min_minutes_between_replies } } } }];"
+      }
+    },
+    {
+      "id": "leadflowIntake01-4",
+      "name": "Save row",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowHttp0001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowIntake01-5",
+      "name": "Saved",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n\n// ---- this step ----\nconst { config, lead } = $('Raw row').first().json;\nconst r = $input.first().json;\n// If the sheet is down the lead still goes to the CRM and into the alert below.\nif (!r.ok) return [{ json: { config, lead, saved: false, is_new: true, appended: false, recent_contact: false,\n  alert: errorAlert('a new lead could not be saved to the sheet', r.error, lead, config) } }];\nreturn [{ json: { config, lead: r.data.lead, saved: true, is_new: r.data.is_new, appended: r.data.appended, recent_contact: Boolean(r.data.recent_contact) } }];"
+      }
+    },
+    {
+      "id": "leadflowIntake01-6",
+      "name": "Sheet failed",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Sheet failed",
+              "leftValue": "={{ !$json.saved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowIntake01-7",
+      "name": "Alert staff",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowAlert001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowIntake01-8",
+      "name": "Raw lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ---- this step ----\nreturn [{ json: $('Saved').first().json }];"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Stable id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stable id": {
+      "main": [
+        [
+          {
+            "node": "Raw row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Raw row": {
+      "main": [
+        [
+          {
+            "node": "Save row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save row": {
+      "main": [
+        [
+          {
+            "node": "Saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Saved": {
+      "main": [
+        [
+          {
+            "node": "Sheet failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheet failed": {
+      "main": [
+        [
+          {
+            "node": "Alert staff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Raw lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert staff": {
+      "main": [
+        [
+          {
+            "node": "Raw lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "leadflowErrors01"
+  }
+}

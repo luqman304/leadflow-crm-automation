@@ -1,0 +1,320 @@
+{
+  "id": "leadflowForm0001",
+  "name": "LeadFlow: Web form",
+  "active": false,
+  "nodes": [
+    {
+      "id": "leadflowForm0001-1",
+      "name": "Form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "leadflow-form",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "webhookId": "leadflow-form-post"
+    },
+    {
+      "id": "leadflowForm0001-2",
+      "name": "Settings",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowConfig01"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowForm0001-3",
+      "name": "Read form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Turns each intake format into one lead shape. Pure functions: no network, no n8n.\n\nfunction cleanText(value, max) {\n  return String(value === undefined || value === null ? '' : value)\n    .replace(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f]/g, '').trim().slice(0, max);\n}\n\nfunction cleanEmail(value) {\n  const email = cleanText(value, 254).toLowerCase();\n  return /^[^\\s@<>\",;]+@[^\\s@<>\"',;]+\\.[^\\s@<>\"',;]{2,}$/.test(email) ? email : '';\n}\n\n/** E.164, or an empty string when the number cannot be a real phone number. */\nfunction cleanPhone(value, countryCode) {\n  const raw = cleanText(value, 40);\n  let digits = raw.replace(/\\D/g, '');\n  if (!digits) return '';\n  if (raw.startsWith('+')) digits = digits.replace(new RegExp('^' + countryCode + '0'), countryCode);\n  else if (digits.startsWith('00')) digits = digits.slice(2);\n  else if (digits.startsWith('0')) digits = countryCode + digits.slice(1);\n  else if (!digits.startsWith(countryCode)) digits = countryCode + digits;\n  return digits.length >= 8 && digits.length <= 15 ? '+' + digits : '';\n}\n\nfunction truthy(value) {\n  if (Array.isArray(value)) return value.length > 0 && value.some(truthy);\n  return value === true || /^(true|yes|on|1|oui)$/i.test(String(value || ''));\n}\n\n/** Tally sends a list of labelled fields. Question labels are matched through config.tally_labels. */\nfunction fromTally(body, config) {\n  const lead = {};\n  for (const field of (body.data && body.data.fields) || []) {\n    const label = String(field.label || '').toLowerCase();\n    for (const [name, words] of Object.entries(config.tally_labels)) {\n      if (lead[name] !== undefined || !words.some((w) => label.includes(w))) continue;\n      let value = field.value;\n      if (Array.isArray(value) && field.options) {\n        value = value.map((id) => (field.options.find((o) => o.id === id) || {}).text).filter(Boolean).join(', ');\n        if (name === 'whatsapp_opt_in') value = Boolean(value);\n      }\n      lead[name] = value;\n      break;\n    }\n  }\n  lead.submission_id = (body.data && (body.data.submissionId || body.data.responseId)) || body.eventId;\n  return lead;\n}\n\nfunction normaliseForm(body, config, now) {\n  const isTally = body && body.eventType === 'FORM_RESPONSE';\n  const input = isTally ? fromTally(body, config) : body || {};\n  const lead = {\n    source: isTally ? 'tally_form' : 'web_form',\n    message_id: cleanText(input.submission_id, 80),\n    received_at: now,\n    name: cleanText(input.name, 120),\n    email: cleanEmail(input.email),\n    phone: cleanPhone(input.phone, config.phone_country_code),\n    message: cleanText(input.message, 4000),\n    postcode: cleanText(input.postcode, 12),\n    whatsapp_opt_in: truthy(input.whatsapp_opt_in),\n    sample_data: truthy(input.sample_data),\n  };\n  // A field people never see. Only bots fill it in.\n  const isBot = Boolean(cleanText(input.website, 200));\n  const problems = [];\n  if (!lead.message_id) problems.push('submission_id is missing');\n  if (!lead.message) problems.push('message is empty');\n  if (!lead.email && !lead.phone) problems.push('no usable email or phone');\n  if (isBot) Object.assign(lead, { status: 'spam', category: 'spam', score: 1, reason: 'Hidden form field was filled in' });\n  // An empty submission holds nothing to save. Anything with content is kept, even without contact details.\n  return { lead, problems, is_bot: isBot, reject: !lead.message_id || (!lead.message && !lead.email && !lead.phone) };\n}\n\nfunction normaliseWhatsApp(body, config, now) {\n  const leads = [];\n  for (const entry of (body && body.entry) || []) {\n    for (const change of entry.changes || []) {\n      const value = change.value || {};\n      for (const message of value.messages || []) {\n        const contact = (value.contacts || []).find((c) => c.wa_id === message.from) || {};\n        const text = (message.text && message.text.body) || (message.button && message.button.text) ||\n          (message[message.type] && message[message.type].caption) || '[' + message.type + ' message]';\n        leads.push({\n          source: 'whatsapp',\n          message_id: cleanText(message.id, 200),\n          received_at: now,\n          name: cleanText(contact.profile && contact.profile.name, 120),\n          email: '',\n          phone: cleanPhone('+' + message.from, config.phone_country_code),\n          message: cleanText(text, 4000),\n          postcode: '',\n          whatsapp_opt_in: true,\n          sample_data: Boolean(config.sample_data),\n        });\n      }\n    }\n  }\n  return leads;\n}\n\nfunction uuidFromHash(hex) {\n  const h = String(hex).toLowerCase();\n  return [h.slice(0, 8), h.slice(8, 12), '5' + h.slice(13, 16),\n    ((parseInt(h[16], 16) & 3) | 8).toString(16) + h.slice(17, 20), h.slice(20, 32)].join('-');\n}\n\n\n// ---- this step ----\nconst { config } = $input.first().json;\nreturn [{ json: { config, ...normaliseForm($('Form').first().json.body, config, new Date().toISOString()) } }];"
+      }
+    },
+    {
+      "id": "leadflowForm0001-4",
+      "name": "Has content",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Has content",
+              "leftValue": "={{ !$json.reject }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowForm0001-5",
+      "name": "Save raw lead",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowIntake01"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowForm0001-6",
+      "name": "Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, lead_id: $json.lead.lead_id }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "leadflowForm0001-7",
+      "name": "Rejected",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, problems: $json.problems }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
+    },
+    {
+      "id": "leadflowForm0001-8",
+      "name": "New and not a bot",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "New and not a bot",
+              "leftValue": "={{ $('Save raw lead').first().json.is_new && !$('Read form').first().json.is_bot }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowForm0001-9",
+      "name": "To process",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ---- this step ----\nreturn [{ json: $('Save raw lead').first().json }];"
+      }
+    },
+    {
+      "id": "leadflowForm0001-10",
+      "name": "Qualify and answer",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowProcess1"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Form": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Read form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read form": {
+      "main": [
+        [
+          {
+            "node": "Has content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has content": {
+      "main": [
+        [
+          {
+            "node": "Save raw lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save raw lead": {
+      "main": [
+        [
+          {
+            "node": "Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accepted": {
+      "main": [
+        [
+          {
+            "node": "New and not a bot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New and not a bot": {
+      "main": [
+        [
+          {
+            "node": "To process",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "To process": {
+      "main": [
+        [
+          {
+            "node": "Qualify and answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "leadflowErrors01"
+  }
+}

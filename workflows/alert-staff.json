@@ -1,0 +1,236 @@
+{
+  "id": "leadflowAlert001",
+  "name": "LeadFlow: Alert staff",
+  "active": false,
+  "nodes": [
+    {
+      "id": "leadflowAlert001-1",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "leadflowAlert001-2",
+      "name": "Write alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n\n// ---- this step ----\nconst { config, alert } = $input.first().json;\nconst link = alert.link ? '\\n<' + alert.link + '|Open the record>' : '';\nreturn [{ json: { config, request: { service: 'slack', method: 'POST', path: '/api/chat.postMessage', body: {\n  channel: config.slack_channel, unfurl_links: false, text: '*' + escapeSlack(alert.title) + '*\\n' + alert.lines.join('\\n') + link } } } }];"
+      }
+    },
+    {
+      "id": "leadflowAlert001-3",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowHttp0001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowAlert001-4",
+      "name": "Slack worked",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Slack worked",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowAlert001-5",
+      "name": "Alerted",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "leadflowAlert001-6",
+      "name": "Write email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n\n// ---- this step ----\nconst { config, alert } = $('Start').first().json;\nconst text = [alert.title, ...alert.lines, alert.link, '', 'Sent by email because Slack failed: ' + $input.first().json.error].join('\\n');\nreturn [{ json: { from: config.email.from, to: config.email.ops, subject: '[LeadFlow] ' + alert.title, text, html: '<pre>' + escapeHtml(text) + '</pre>' } }];"
+      }
+    },
+    {
+      "id": "leadflowAlert001-7",
+      "name": "Email staff",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "fromEmail": "={{ $json.from }}",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "both",
+        "text": "={{ $json.text }}",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "lfCredSmtp000001",
+          "name": "LeadFlow mail server"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "leadflowAlert001-8",
+      "name": "Check email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ---- this step ----\nif ($input.first().json.error) throw new Error('Alert could not be delivered by Slack or email: ' + $('Write email').first().json.subject);\nreturn [{ json: { ok: true } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Write alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write alert": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Slack worked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack worked": {
+      "main": [
+        [
+          {
+            "node": "Alerted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write email": {
+      "main": [
+        [
+          {
+            "node": "Email staff",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email staff": {
+      "main": [
+        [
+          {
+            "node": "Check email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

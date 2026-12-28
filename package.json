@@ -1,0 +1,14 @@
+{
+  "name": "leadflow-crm-automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node src/build.mjs",
+    "provision": "node scripts/provision.mjs",
+    "test": "node --test tests/unit.test.mjs",
+    "test:e2e": "node --test --test-concurrency=4 tests/e2e-enquiries.test.mjs tests/e2e-failures.test.mjs tests/e2e-dynamics.test.mjs tests/e2e-followup.test.mjs",
+    "evaluate": "node scripts/evaluate.mjs"
+  }
+}

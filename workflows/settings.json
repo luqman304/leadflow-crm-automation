@@ -1,0 +1,52 @@
+{
+  "id": "leadflowConfig01",
+  "name": "LeadFlow: Settings",
+  "active": false,
+  "nodes": [
+    {
+      "id": "leadflowConfig01-1",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "leadflowConfig01-2",
+      "name": "Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// ---- this step ----\nreturn [{ json: { config: {\n  \"sample_data\": true,\n  \"crm\": \"hubspot\",\n  \"phone_country_code\": \"33\",\n  \"alert_min_score\": 70,\n  \"min_minutes_between_replies\": 10,\n  \"business\": {\n    \"name\": \"Toit & Pierre Rénovation\",\n    \"description\": \"a roofing and home renovation company in the Paris region\",\n    \"phone\": \"+33 1 00 00 00 00\"\n  },\n  \"owners\": [\n    {\n      \"name\": \"Camille Durand\",\n      \"slack_user_id\": \"\",\n      \"hubspot_owner_id\": \"\",\n      \"dynamics_user_id\": \"\"\n    },\n    {\n      \"name\": \"Sam Okafor\",\n      \"slack_user_id\": \"\",\n      \"hubspot_owner_id\": \"\",\n      \"dynamics_user_id\": \"\"\n    }\n  ],\n  \"ai\": {\n    \"model\": \"claude-haiku-5-5\",\n    \"effort\": \"low\"\n  },\n  \"classification\": {\n    \"urgent\": \"damage or danger happening now that cannot wait a day, such as water coming in, a roof opened by a storm, or falling tiles\",\n    \"quote_request\": \"asks for a price, an estimate, a visit or a date for roofing or renovation work\",\n    \"general_enquiry\": \"a real question that is not yet a request for work, such as opening hours, areas covered, guarantees, jobs, or an invoice\",\n    \"spam\": \"selling something to the company, SEO or crypto offers, phishing, or meaningless text\",\n    \"scoring\": \"80 to 100: clear work, soon, with details. 50 to 79: clear work, vague timing or detail. 20 to 49: a question that might lead to work. 11 to 19: a real person, no work likely.\"\n  },\n  \"replies\": {\n    \"en\": {\n      \"greeting\": \"Hello {name},\",\n      \"greeting_no_name\": \"Hello,\",\n      \"about\": \"Thank you for contacting us about {summary}.\",\n      \"about_generic\": \"Thank you for contacting us. We have received your message.\",\n      \"next_step\": \"One of our advisers will come back to you within one working day.\",\n      \"next_step_urgent\": \"We have marked your message as urgent and alerted our team. If anyone is in danger, please call the emergency services first. You can also reach us on {business_phone}.\",\n      \"email_subject\": \"We have received your request, {business}\",\n      \"email_body\": \"{greeting}\\n\\n{about}\\n\\n{next_step}\\n\\n{business}\\n{business_phone}\",\n      \"whatsapp_body\": \"{greeting} {about} {next_step}\\n{business}\",\n      \"template_no_name\": \"there\",\n      \"template_generic_need\": \"your request\"\n    },\n    \"fr\": {\n      \"greeting\": \"Bonjour {name},\",\n      \"greeting_no_name\": \"Bonjour,\",\n      \"about\": \"Merci de nous avoir contactés au sujet de votre demande : {summary}.\",\n      \"about_generic\": \"Merci de nous avoir contactés. Nous avons bien reçu votre message.\",\n      \"next_step\": \"Un de nos conseillers reviendra vers vous sous un jour ouvré.\",\n      \"next_step_urgent\": \"Votre message est marqué comme urgent et notre équipe est alertée. En cas de danger, appelez d'abord les secours. Vous pouvez aussi nous joindre au {business_phone}.\",\n      \"email_subject\": \"Nous avons bien reçu votre demande, {business}\",\n      \"email_body\": \"{greeting}\\n\\n{about}\\n\\n{next_step}\\n\\n{business}\\n{business_phone}\",\n      \"whatsapp_body\": \"{greeting} {about} {next_step}\\n{business}\",\n      \"template_no_name\": \"à vous\",\n      \"template_generic_need\": \"votre demande\"\n    }\n  },\n  \"whatsapp\": {\n    \"enabled\": false,\n    \"reply_template\": \"lead_received\",\n    \"repeat_need\": true,\n    \"phone_number_id\": \"000000000000000\",\n    \"verify_token\": \"\"\n  },\n  \"followup\": {\n    \"first_hours\": 24,\n    \"final_hours\": 72\n  },\n  \"recovery\": {\n    \"stale_minutes\": 10,\n    \"max_attempts\": 3,\n    \"limit\": 5\n  },\n  \"tally_labels\": {\n    \"name\": [\n      \"name\",\n      \"nom\"\n    ],\n    \"email\": [\n      \"email\",\n      \"e-mail\",\n      \"courriel\"\n    ],\n    \"whatsapp_opt_in\": [\n      \"whatsapp\"\n    ],\n    \"phone\": [\n      \"phone\",\n      \"téléphone\",\n      \"telephone\"\n    ],\n    \"postcode\": [\n      \"postcode\",\n      \"postal\",\n      \"zip\"\n    ],\n    \"message\": [\n      \"message\",\n      \"project\",\n      \"projet\",\n      \"help\",\n      \"besoin\"\n    ]\n  },\n  \"site\": {\n    \"title\": \"Roofing and renovation, done once\",\n    \"intro\": \"Tell us what is going on with your home. You will get an answer in under a minute, in English or French.\",\n    \"message_label\": \"What do you need? / Quel est votre besoin ?\",\n    \"tally_form_id\": \"\"\n  },\n  \"services\": {\n    \"sheets\": \"https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec\",\n    \"hubspot\": \"https://api.hubapi.com\",\n    \"dynamics\": \"https://YOUR_ORG.crm4.dynamics.com\",\n    \"slack\": \"https://slack.com\",\n    \"whatsapp\": \"https://graph.facebook.com/v23.0\",\n    \"anthropic\": \"https://api.anthropic.com\"\n  },\n  \"slack_channel\": \"#leads\",\n  \"email\": {\n    \"from\": \"hello@example.com\",\n    \"ops\": \"ops@example.com\"\n  },\n  \"hubspot\": {\n    \"portal_id\": \"0\"\n  },\n  \"sheet_url\": \"\",\n  \"site_origin\": \"*\",\n  \"schedules\": {\n    \"followup\": \"0 * * * *\",\n    \"recovery\": \"*/5 * * * *\"\n  }\n} } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "leadflowErrors01"
+  }
+}

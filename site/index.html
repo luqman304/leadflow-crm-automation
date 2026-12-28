@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request a quote</title>
+<style>
+  :root { --ink: #1d2a26; --paper: #f6f4ee; --accent: #a8431f; --line: #cfc9ba; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.55 system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+  .sample { background: var(--ink); color: #fff; padding: .5rem 1rem; text-align: center; font-size: .9rem; }
+  main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  .brand { font-weight: 600; }
+  h1 { font: 600 2.2rem/1.15 Georgia, serif; margin: .5rem 0 1rem; }
+  form { display: grid; gap: 1rem; margin-top: 2rem; }
+  label { display: grid; gap: .3rem; font-weight: 600; font-size: .95rem; }
+  input, textarea { font: inherit; padding: .65rem .75rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: inherit; width: 100%; }
+  input:focus, textarea:focus, button:focus-visible { outline: 3px solid #e2a58f; outline-offset: 1px; }
+  .check { display: flex; gap: .6rem; align-items: start; font-weight: 400; }
+  .check input { width: 1.15rem; height: 1.15rem; margin-top: .2rem; flex: none; }
+  .extra { position: absolute; left: -9999px; }
+  button { font: inherit; font-weight: 600; padding: .8rem 1rem; border: 0; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #status:not(:empty) { padding: .8rem 1rem; border-left: 4px solid var(--accent); background: #fff; }
+  iframe { width: 100%; height: 640px; border: 0; margin-top: 1.5rem; }
+</style>
+</head>
+<body>
+<div class="sample" id="sample" hidden>Sample site for a fictional business. Please use test details.</div>
+<main>
+  <div class="brand" id="brand"></div>
+  <h1 id="title"></h1>
+  <p id="intro"></p>
+  <form id="form">
+    <label>Name / Nom <input name="name" autocomplete="name" maxlength="120" required></label>
+    <label>Email <input name="email" type="email" autocomplete="email" maxlength="254"></label>
+    <label>Phone / Téléphone <input name="phone" type="tel" autocomplete="tel" maxlength="40"></label>
+    <label>Postcode / Code postal <input name="postcode" autocomplete="postal-code" maxlength="12"></label>
+    <label><span id="message-label"></span> <textarea name="message" rows="5" maxlength="4000" required></textarea></label>
+    <label class="check"><input type="checkbox" name="whatsapp_opt_in"> <span>You may answer me on WhatsApp / Vous pouvez me répondre sur WhatsApp</span></label>
+    <label class="extra" aria-hidden="true">Website <input name="website" tabindex="-1" autocomplete="off"></label>
+    <button>Send / Envoyer</button>
+  </form>
+  <p id="status" role="status"></p>
+</main>
+<script src="config.js"></script>
+<script>
+  const site = window.LEADFLOW, form = document.getElementById('form'), status = document.getElementById('status');
+  document.title = site.business;
+  document.getElementById('sample').hidden = !site.sample_data;
+  document.getElementById('brand').textContent = site.business;
+  document.getElementById('title').textContent = site.title;
+  document.getElementById('intro').textContent = site.intro;
+  document.getElementById('message-label').textContent = site.message_label;
+  if (/^\w+$/.test(site.tally_form_id)) {
+    const frame = document.createElement('iframe');
+    frame.src = 'https://tally.so/embed/' + site.tally_form_id + '?transparentBackground=1';
+    frame.title = 'Request form';
+    form.replaceWith(frame);
+  }
+  // One id per filled form: pressing Send twice, or retrying after a lost connection, cannot create two leads.
+  let submissionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    if (!data.email && !data.phone) { status.textContent = 'Please give an email or a phone number. / Merci d’indiquer un email ou un téléphone.'; return; }
+    const button = form.querySelector('button');
+    button.disabled = true;
+    status.textContent = 'Sending… / Envoi en cours…';
+    try {
+      const response = await fetch(site.endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...data, whatsapp_opt_in: 'whatsapp_opt_in' in data, submission_id: submissionId, sample_data: site.sample_data }) });
+      if (!response.ok) throw new Error('refused');
+      status.textContent = 'Thank you. Your answer is on its way. / Merci. Votre réponse arrive.';
+      form.reset();
+      submissionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
+    } catch {
+      status.textContent = 'This did not go through. Please try again or call ' + site.phone + '. / L’envoi a échoué. Réessayez ou appelez le ' + site.phone + '.';
+    } finally { button.disabled = false; }
+  });
+</script>
+</body>
+</html>

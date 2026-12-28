@@ -1,0 +1,376 @@
+{
+  "id": "leadflowCrm00001",
+  "name": "LeadFlow: Save to CRM",
+  "active": false,
+  "nodes": [
+    {
+      "id": "leadflowCrm00001-1",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "leadflowCrm00001-2",
+      "name": "Look for the person",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n// The only file that knows how each CRM stores a lead. Adding a CRM means adding one object here.\n\nconst CRM = {\n  hubspot: {\n    find(lead, config) {\n      if (lead.crm_id) return null;\n      const groups = [];\n      const eq = (propertyName, value) => groups.push({ filters: [{ propertyName, operator: 'EQ', value }] });\n      if (lead.email) eq('email', lead.email);\n      if (lead.phone) {\n        eq('phone', lead.phone);\n        eq('mobilephone', lead.phone);\n        // HubSpot's own normalised number: finds contacts typed in by hand in another format.\n        eq('hs_searchable_calculated_phone_number', lead.phone.slice(1 + config.phone_country_code.length));\n      }\n      if (!groups.length) return null;\n      return { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { filterGroups: groups, limit: 1, properties: ['email'] }, repeatable: true };\n    },\n    foundId: (data) => (data && data.results && data.results[0] && data.results[0].id) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        email: lead.email, phone: lead.phone, firstname: parts[0], lastname: parts.slice(1).join(' '),\n        leadflow_source: lead.source, leadflow_message: lead.message, leadflow_status: qualified ? lead.status : 'unqualified',\n      };\n      if (qualified) Object.assign(all, {\n        leadflow_category: lead.category, leadflow_score: String(lead.score), leadflow_reason: lead.reason, leadflow_owner: lead.owner,\n        hubspot_owner_id: owner && owner.hubspot_owner_id,\n      });\n      // Never blank out something the CRM already knows.\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== null && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      const properties = this.fields(lead, config, qualified);\n      return id\n        ? { service: 'hubspot', method: 'PATCH', path: '/crm/v3/objects/contacts/' + id, body: { properties }, repeatable: true }\n        : { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts', body: { properties }, repeatable: Boolean(lead.email) };\n    },\n    /** HubSpot refuses a second contact with the same email and names the one that exists. */\n    conflictId(response) {\n      const match = response.status === 409 && /Existing ID:\\s*(\\d+)/i.exec(JSON.stringify(response.data));\n      return match ? match[1] : '';\n    },\n    writtenId: (response, id) => String((response.data && response.data.id) || id || ''),\n    link: (id, config) => `https://app.hubspot.com/contacts/${config.hubspot.portal_id}/record/0-1/${id}`,\n    activity: (lead) => ({\n      service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', repeatable: true,\n      body: { filterGroups: [{ filters: [{ propertyName: 'hs_object_id', operator: 'EQ', value: lead.crm_id }] }], limit: 1, properties: ['notes_last_updated'] },\n    }),\n    hasActivity(data, since) {\n      const found = data && data.results && data.results[0];\n      return Boolean(found && found.properties.notes_last_updated && Date.parse(found.properties.notes_last_updated) > Date.parse(since));\n    },\n    ping: () => ({ service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { limit: 1, filterGroups: [] }, repeatable: true }),\n  },\n\n  dynamics: {\n    find(lead) {\n      if (lead.crm_id) return null;\n      const quote = (v) => \"'\" + String(v).replace(/'/g, \"''\") + \"'\";\n      const tests = [];\n      if (lead.email) tests.push('emailaddress1 eq ' + quote(lead.email));\n      if (lead.phone) tests.push('mobilephone eq ' + quote(lead.phone), 'telephone1 eq ' + quote(lead.phone));\n      if (!tests.length) return null;\n      return { service: 'dynamics', method: 'GET', path: '/api/data/v9.2/leads?$select=leadid&$top=1&$orderby=createdon%20asc&$filter=' + encodeURIComponent(tests.join(' or ')), repeatable: true };\n    },\n    foundId: (data) => (data && data.value && data.value[0] && data.value[0].leadid) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        firstname: parts[0].slice(0, 50), lastname: (parts.slice(1).join(' ') || (parts[0] ? '-' : 'Unknown')).slice(0, 50),\n        emailaddress1: lead.email, mobilephone: lead.phone,\n        subject: (qualified ? `[${lead.category} ${lead.score}/100] ` : '[unqualified] ') + (lead.summary || `Enquiry from ${lead.source}`),\n        description: [qualified ? `Why: ${lead.reason}` : '', qualified && lead.owner ? `Owner: ${lead.owner}` : '', `Source: ${lead.source}`, `LeadFlow id: ${lead.lead_id}`, '', lead.message].filter((l, i) => l || i > 3).join('\\n'),\n      };\n      if (qualified) {\n        all.leadqualitycode = lead.score >= config.alert_min_score ? 1 : lead.score >= 40 ? 2 : 3;\n        if (owner && owner.dynamics_user_id) all['ownerid@odata.bind'] = `/systemusers(${owner.dynamics_user_id})`;\n      }\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      // PATCH to a known id creates or updates. Using our own lead id makes a repeated create harmless.\n      return { service: 'dynamics', method: 'PATCH', path: `/api/data/v9.2/leads(${id || lead.lead_id})`, body: this.fields(lead, config, qualified), repeatable: true };\n    },\n    conflictId: () => '',\n    writtenId: (response, id, lead) => id || lead.lead_id,\n    link: (id, config) => `${config.services.dynamics}/main.aspx?pagetype=entityrecord&etn=lead&id=${id}`,\n    activity: (lead) => ({\n      service: 'dynamics', method: 'GET', repeatable: true,\n      path: '/api/data/v9.2/activitypointers?$select=activityid&$top=1&$filter=' + encodeURIComponent(`_regardingobjectid_value eq ${lead.crm_id} and createdon gt ${lead.qualified_at}`),\n    }),\n    hasActivity: (data) => Boolean(data && data.value && data.value.length),\n    ping: () => ({ service: 'dynamics', method: 'GET', path: '/api/data/v9.2/WhoAmI', repeatable: true }),\n  },\n};\n\n\n// ---- this step ----\nconst { config, lead } = $input.first().json;\nconst request = CRM[config.crm].find(lead, config);\nif (request) request.max_attempts = 2;\nreturn [{ json: { config, request } }];"
+      }
+    },
+    {
+      "id": "leadflowCrm00001-3",
+      "name": "Need to search",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Need to search",
+              "leftValue": "={{ $json.request !== null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowCrm00001-4",
+      "name": "Search CRM",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowHttp0001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowCrm00001-5",
+      "name": "Create or update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n// The only file that knows how each CRM stores a lead. Adding a CRM means adding one object here.\n\nconst CRM = {\n  hubspot: {\n    find(lead, config) {\n      if (lead.crm_id) return null;\n      const groups = [];\n      const eq = (propertyName, value) => groups.push({ filters: [{ propertyName, operator: 'EQ', value }] });\n      if (lead.email) eq('email', lead.email);\n      if (lead.phone) {\n        eq('phone', lead.phone);\n        eq('mobilephone', lead.phone);\n        // HubSpot's own normalised number: finds contacts typed in by hand in another format.\n        eq('hs_searchable_calculated_phone_number', lead.phone.slice(1 + config.phone_country_code.length));\n      }\n      if (!groups.length) return null;\n      return { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { filterGroups: groups, limit: 1, properties: ['email'] }, repeatable: true };\n    },\n    foundId: (data) => (data && data.results && data.results[0] && data.results[0].id) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        email: lead.email, phone: lead.phone, firstname: parts[0], lastname: parts.slice(1).join(' '),\n        leadflow_source: lead.source, leadflow_message: lead.message, leadflow_status: qualified ? lead.status : 'unqualified',\n      };\n      if (qualified) Object.assign(all, {\n        leadflow_category: lead.category, leadflow_score: String(lead.score), leadflow_reason: lead.reason, leadflow_owner: lead.owner,\n        hubspot_owner_id: owner && owner.hubspot_owner_id,\n      });\n      // Never blank out something the CRM already knows.\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== null && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      const properties = this.fields(lead, config, qualified);\n      return id\n        ? { service: 'hubspot', method: 'PATCH', path: '/crm/v3/objects/contacts/' + id, body: { properties }, repeatable: true }\n        : { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts', body: { properties }, repeatable: Boolean(lead.email) };\n    },\n    /** HubSpot refuses a second contact with the same email and names the one that exists. */\n    conflictId(response) {\n      const match = response.status === 409 && /Existing ID:\\s*(\\d+)/i.exec(JSON.stringify(response.data));\n      return match ? match[1] : '';\n    },\n    writtenId: (response, id) => String((response.data && response.data.id) || id || ''),\n    link: (id, config) => `https://app.hubspot.com/contacts/${config.hubspot.portal_id}/record/0-1/${id}`,\n    activity: (lead) => ({\n      service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', repeatable: true,\n      body: { filterGroups: [{ filters: [{ propertyName: 'hs_object_id', operator: 'EQ', value: lead.crm_id }] }], limit: 1, properties: ['notes_last_updated'] },\n    }),\n    hasActivity(data, since) {\n      const found = data && data.results && data.results[0];\n      return Boolean(found && found.properties.notes_last_updated && Date.parse(found.properties.notes_last_updated) > Date.parse(since));\n    },\n    ping: () => ({ service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { limit: 1, filterGroups: [] }, repeatable: true }),\n  },\n\n  dynamics: {\n    find(lead) {\n      if (lead.crm_id) return null;\n      const quote = (v) => \"'\" + String(v).replace(/'/g, \"''\") + \"'\";\n      const tests = [];\n      if (lead.email) tests.push('emailaddress1 eq ' + quote(lead.email));\n      if (lead.phone) tests.push('mobilephone eq ' + quote(lead.phone), 'telephone1 eq ' + quote(lead.phone));\n      if (!tests.length) return null;\n      return { service: 'dynamics', method: 'GET', path: '/api/data/v9.2/leads?$select=leadid&$top=1&$orderby=createdon%20asc&$filter=' + encodeURIComponent(tests.join(' or ')), repeatable: true };\n    },\n    foundId: (data) => (data && data.value && data.value[0] && data.value[0].leadid) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        firstname: parts[0].slice(0, 50), lastname: (parts.slice(1).join(' ') || (parts[0] ? '-' : 'Unknown')).slice(0, 50),\n        emailaddress1: lead.email, mobilephone: lead.phone,\n        subject: (qualified ? `[${lead.category} ${lead.score}/100] ` : '[unqualified] ') + (lead.summary || `Enquiry from ${lead.source}`),\n        description: [qualified ? `Why: ${lead.reason}` : '', qualified && lead.owner ? `Owner: ${lead.owner}` : '', `Source: ${lead.source}`, `LeadFlow id: ${lead.lead_id}`, '', lead.message].filter((l, i) => l || i > 3).join('\\n'),\n      };\n      if (qualified) {\n        all.leadqualitycode = lead.score >= config.alert_min_score ? 1 : lead.score >= 40 ? 2 : 3;\n        if (owner && owner.dynamics_user_id) all['ownerid@odata.bind'] = `/systemusers(${owner.dynamics_user_id})`;\n      }\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      // PATCH to a known id creates or updates. Using our own lead id makes a repeated create harmless.\n      return { service: 'dynamics', method: 'PATCH', path: `/api/data/v9.2/leads(${id || lead.lead_id})`, body: this.fields(lead, config, qualified), repeatable: true };\n    },\n    conflictId: () => '',\n    writtenId: (response, id, lead) => id || lead.lead_id,\n    link: (id, config) => `${config.services.dynamics}/main.aspx?pagetype=entityrecord&etn=lead&id=${id}`,\n    activity: (lead) => ({\n      service: 'dynamics', method: 'GET', repeatable: true,\n      path: '/api/data/v9.2/activitypointers?$select=activityid&$top=1&$filter=' + encodeURIComponent(`_regardingobjectid_value eq ${lead.crm_id} and createdon gt ${lead.qualified_at}`),\n    }),\n    hasActivity: (data) => Boolean(data && data.value && data.value.length),\n    ping: () => ({ service: 'dynamics', method: 'GET', path: '/api/data/v9.2/WhoAmI', repeatable: true }),\n  },\n};\n\n\n// ---- this step ----\nconst { config, lead, qualified } = $('Start').first().json;\nconst searched = $('Look for the person').first().json.request !== null;\nconst found = searched ? $input.first().json : null;\n// If the search failed we do not know whether the person exists, so writing could create a duplicate.\nif (found && !found.ok) return [{ json: { write: false, error: found.error } }];\nconst id = lead.crm_id || (found ? CRM[config.crm].foundId(found.data) : '');\nconst request = { ...CRM[config.crm].write(lead, config, qualified, id), max_attempts: 2 };\nreturn [{ json: { write: true, id, config, request } }];"
+      }
+    },
+    {
+      "id": "leadflowCrm00001-6",
+      "name": "Safe to write",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Safe to write",
+              "leftValue": "={{ $json.write }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowCrm00001-7",
+      "name": "Write to CRM",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowHttp0001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowCrm00001-8",
+      "name": "Already there",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n// The only file that knows how each CRM stores a lead. Adding a CRM means adding one object here.\n\nconst CRM = {\n  hubspot: {\n    find(lead, config) {\n      if (lead.crm_id) return null;\n      const groups = [];\n      const eq = (propertyName, value) => groups.push({ filters: [{ propertyName, operator: 'EQ', value }] });\n      if (lead.email) eq('email', lead.email);\n      if (lead.phone) {\n        eq('phone', lead.phone);\n        eq('mobilephone', lead.phone);\n        // HubSpot's own normalised number: finds contacts typed in by hand in another format.\n        eq('hs_searchable_calculated_phone_number', lead.phone.slice(1 + config.phone_country_code.length));\n      }\n      if (!groups.length) return null;\n      return { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { filterGroups: groups, limit: 1, properties: ['email'] }, repeatable: true };\n    },\n    foundId: (data) => (data && data.results && data.results[0] && data.results[0].id) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        email: lead.email, phone: lead.phone, firstname: parts[0], lastname: parts.slice(1).join(' '),\n        leadflow_source: lead.source, leadflow_message: lead.message, leadflow_status: qualified ? lead.status : 'unqualified',\n      };\n      if (qualified) Object.assign(all, {\n        leadflow_category: lead.category, leadflow_score: String(lead.score), leadflow_reason: lead.reason, leadflow_owner: lead.owner,\n        hubspot_owner_id: owner && owner.hubspot_owner_id,\n      });\n      // Never blank out something the CRM already knows.\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== null && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      const properties = this.fields(lead, config, qualified);\n      return id\n        ? { service: 'hubspot', method: 'PATCH', path: '/crm/v3/objects/contacts/' + id, body: { properties }, repeatable: true }\n        : { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts', body: { properties }, repeatable: Boolean(lead.email) };\n    },\n    /** HubSpot refuses a second contact with the same email and names the one that exists. */\n    conflictId(response) {\n      const match = response.status === 409 && /Existing ID:\\s*(\\d+)/i.exec(JSON.stringify(response.data));\n      return match ? match[1] : '';\n    },\n    writtenId: (response, id) => String((response.data && response.data.id) || id || ''),\n    link: (id, config) => `https://app.hubspot.com/contacts/${config.hubspot.portal_id}/record/0-1/${id}`,\n    activity: (lead) => ({\n      service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', repeatable: true,\n      body: { filterGroups: [{ filters: [{ propertyName: 'hs_object_id', operator: 'EQ', value: lead.crm_id }] }], limit: 1, properties: ['notes_last_updated'] },\n    }),\n    hasActivity(data, since) {\n      const found = data && data.results && data.results[0];\n      return Boolean(found && found.properties.notes_last_updated && Date.parse(found.properties.notes_last_updated) > Date.parse(since));\n    },\n    ping: () => ({ service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { limit: 1, filterGroups: [] }, repeatable: true }),\n  },\n\n  dynamics: {\n    find(lead) {\n      if (lead.crm_id) return null;\n      const quote = (v) => \"'\" + String(v).replace(/'/g, \"''\") + \"'\";\n      const tests = [];\n      if (lead.email) tests.push('emailaddress1 eq ' + quote(lead.email));\n      if (lead.phone) tests.push('mobilephone eq ' + quote(lead.phone), 'telephone1 eq ' + quote(lead.phone));\n      if (!tests.length) return null;\n      return { service: 'dynamics', method: 'GET', path: '/api/data/v9.2/leads?$select=leadid&$top=1&$orderby=createdon%20asc&$filter=' + encodeURIComponent(tests.join(' or ')), repeatable: true };\n    },\n    foundId: (data) => (data && data.value && data.value[0] && data.value[0].leadid) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        firstname: parts[0].slice(0, 50), lastname: (parts.slice(1).join(' ') || (parts[0] ? '-' : 'Unknown')).slice(0, 50),\n        emailaddress1: lead.email, mobilephone: lead.phone,\n        subject: (qualified ? `[${lead.category} ${lead.score}/100] ` : '[unqualified] ') + (lead.summary || `Enquiry from ${lead.source}`),\n        description: [qualified ? `Why: ${lead.reason}` : '', qualified && lead.owner ? `Owner: ${lead.owner}` : '', `Source: ${lead.source}`, `LeadFlow id: ${lead.lead_id}`, '', lead.message].filter((l, i) => l || i > 3).join('\\n'),\n      };\n      if (qualified) {\n        all.leadqualitycode = lead.score >= config.alert_min_score ? 1 : lead.score >= 40 ? 2 : 3;\n        if (owner && owner.dynamics_user_id) all['ownerid@odata.bind'] = `/systemusers(${owner.dynamics_user_id})`;\n      }\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      // PATCH to a known id creates or updates. Using our own lead id makes a repeated create harmless.\n      return { service: 'dynamics', method: 'PATCH', path: `/api/data/v9.2/leads(${id || lead.lead_id})`, body: this.fields(lead, config, qualified), repeatable: true };\n    },\n    conflictId: () => '',\n    writtenId: (response, id, lead) => id || lead.lead_id,\n    link: (id, config) => `${config.services.dynamics}/main.aspx?pagetype=entityrecord&etn=lead&id=${id}`,\n    activity: (lead) => ({\n      service: 'dynamics', method: 'GET', repeatable: true,\n      path: '/api/data/v9.2/activitypointers?$select=activityid&$top=1&$filter=' + encodeURIComponent(`_regardingobjectid_value eq ${lead.crm_id} and createdon gt ${lead.qualified_at}`),\n    }),\n    hasActivity: (data) => Boolean(data && data.value && data.value.length),\n    ping: () => ({ service: 'dynamics', method: 'GET', path: '/api/data/v9.2/WhoAmI', repeatable: true }),\n  },\n};\n\n\n// ---- this step ----\nconst { config, lead, qualified } = $('Start').first().json;\nconst id = CRM[config.crm].conflictId($input.first().json);\nreturn [{ json: id ? { conflict: true, id, config, request: { ...CRM[config.crm].write(lead, config, qualified, id), max_attempts: 2 } } : { conflict: false, ...$input.first().json } }];"
+      }
+    },
+    {
+      "id": "leadflowCrm00001-9",
+      "name": "Update instead",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Update instead",
+              "leftValue": "={{ $json.conflict }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "leadflowCrm00001-10",
+      "name": "Update existing",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "leadflowHttp0001"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "leadflowCrm00001-11",
+      "name": "CRM result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Everything the system says, to customers and to staff.\n\nfunction fill(template, values) {\n  return template.replace(/\\{(\\w+)\\}/g, (all, key) => (values[key] === undefined ? all : values[key]));\n}\n\nfunction firstName(name) {\n  const first = String(name || '').trim().split(/\\s+/)[0] || '';\n  return /^[\\p{L}'’.-]{2,40}$/u.test(first) ? first : '';\n}\n\nfunction escapeHtml(text) {\n  return String(text).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n}\n\n/** Decides which replies to send. An empty plan is normal: spam, or already answered. */\nfunction planReplies(lead, result, context, config) {\n  const plan = { email: null, whatsapp: null, skipped: '' };\n  if (result.category === 'spam') { plan.skipped = 'spam'; return plan; }\n  if (lead.replied_at) { plan.skipped = 'already replied'; return plan; }\n  if (context.recent_contact) { plan.skipped = 'same person was answered minutes ago'; return plan; }\n  const texts = config.replies[result.language];\n  const name = firstName(lead.name);\n  const values = {\n    greeting: name ? fill(texts.greeting, { name }) : texts.greeting_no_name,\n    about: result.summary ? fill(texts.about, { summary: result.summary }) : texts.about_generic,\n    next_step: fill(result.category === 'urgent' ? texts.next_step_urgent : texts.next_step, { business_phone: config.business.phone }),\n    business: config.business.name, business_phone: config.business.phone,\n  };\n  if (lead.email) {\n    const text = fill(texts.email_body, values);\n    plan.email = {\n      to: lead.email, subject: fill(texts.email_subject, values), text,\n      html: text.split('\\n\\n').map((p) => '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>').join('\\n'),\n    };\n  }\n  const to = String(lead.phone || '').replace(/\\D/g, '');\n  if (to && lead.source === 'whatsapp') {\n    // The customer has just written to us, so the 24 hour service window is open and free text is allowed.\n    plan.whatsapp = { messaging_product: 'whatsapp', to, type: 'text', text: { body: fill(texts.whatsapp_body, values) } };\n  } else if (to && lead.whatsapp_opt_in && config.whatsapp.enabled) {\n    // Nobody has opened a window here: approved template only, and only with opt in.\n    plan.whatsapp = {\n      messaging_product: 'whatsapp', to, type: 'template',\n      template: {\n        name: config.whatsapp.reply_template, language: { code: result.language },\n        components: [{ type: 'body', parameters: [\n          { type: 'text', text: name || texts.template_no_name },\n          { type: 'text', text: (config.whatsapp.repeat_need && result.summary) || texts.template_generic_need },\n        ] }],\n      },\n    };\n  }\n  if (!plan.email && !plan.whatsapp) { plan.skipped = 'no channel we may use'; plan.call_needed = true; }\n  return plan;\n}\n\n/** Slack reads < > & as markup. Customer text must not be able to ping a channel or hide a link. */\nfunction escapeSlack(text) {\n  return String(text === undefined || text === null ? '' : text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nfunction ownerByName(config, name) {\n  return config.owners.find((o) => o.name === name);\n}\n\nfunction hotLeadAlert(lead, result, config, callNeeded) {\n  const owner = ownerByName(config, lead.owner);\n  const mention = owner && owner.slack_user_id ? `<@${owner.slack_user_id}>` : escapeSlack(lead.owner || 'unassigned');\n  return {\n    title: `${result.category === 'urgent' ? 'URGENT lead' : result.score >= config.alert_min_score ? 'High score lead' : 'New lead'}: ${result.score}/100${callNeeded ? ', please call' : ''}`,\n    lines: [\n      `*Need:* ${escapeSlack(result.summary || lead.message.slice(0, 200))}`,\n      `*Why:* ${escapeSlack(result.reason)}`,\n      `*From:* ${escapeSlack(lead.name || 'no name given')} | ${escapeSlack(lead.phone || 'no phone')} | ${escapeSlack(lead.email || 'no email')}`,\n      `*Owner:* ${mention}`,\n      ...(callNeeded ? ['No automatic reply was sent: there is no email and no permission for WhatsApp.'] : []),\n    ],\n    link: lead.crm_link || '',\n  };\n}\n\nfunction errorAlert(what, error, lead, config) {\n  return {\n    title: `Problem: ${what}`,\n    lines: [\n      `*Error:* ${escapeSlack(error)}`,\n      ...(lead ? [`*Lead:* ${escapeSlack(lead.name || 'no name')} | ${escapeSlack(lead.phone || lead.email)} | id ${lead.lead_id}`,\n        `*Message:* ${escapeSlack(String(lead.message || '').slice(0, 500))}`] : []),\n    ],\n    link: config.sheet_url || '',\n  };\n}\n\n// The only file that knows how each CRM stores a lead. Adding a CRM means adding one object here.\n\nconst CRM = {\n  hubspot: {\n    find(lead, config) {\n      if (lead.crm_id) return null;\n      const groups = [];\n      const eq = (propertyName, value) => groups.push({ filters: [{ propertyName, operator: 'EQ', value }] });\n      if (lead.email) eq('email', lead.email);\n      if (lead.phone) {\n        eq('phone', lead.phone);\n        eq('mobilephone', lead.phone);\n        // HubSpot's own normalised number: finds contacts typed in by hand in another format.\n        eq('hs_searchable_calculated_phone_number', lead.phone.slice(1 + config.phone_country_code.length));\n      }\n      if (!groups.length) return null;\n      return { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { filterGroups: groups, limit: 1, properties: ['email'] }, repeatable: true };\n    },\n    foundId: (data) => (data && data.results && data.results[0] && data.results[0].id) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        email: lead.email, phone: lead.phone, firstname: parts[0], lastname: parts.slice(1).join(' '),\n        leadflow_source: lead.source, leadflow_message: lead.message, leadflow_status: qualified ? lead.status : 'unqualified',\n      };\n      if (qualified) Object.assign(all, {\n        leadflow_category: lead.category, leadflow_score: String(lead.score), leadflow_reason: lead.reason, leadflow_owner: lead.owner,\n        hubspot_owner_id: owner && owner.hubspot_owner_id,\n      });\n      // Never blank out something the CRM already knows.\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== null && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      const properties = this.fields(lead, config, qualified);\n      return id\n        ? { service: 'hubspot', method: 'PATCH', path: '/crm/v3/objects/contacts/' + id, body: { properties }, repeatable: true }\n        : { service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts', body: { properties }, repeatable: Boolean(lead.email) };\n    },\n    /** HubSpot refuses a second contact with the same email and names the one that exists. */\n    conflictId(response) {\n      const match = response.status === 409 && /Existing ID:\\s*(\\d+)/i.exec(JSON.stringify(response.data));\n      return match ? match[1] : '';\n    },\n    writtenId: (response, id) => String((response.data && response.data.id) || id || ''),\n    link: (id, config) => `https://app.hubspot.com/contacts/${config.hubspot.portal_id}/record/0-1/${id}`,\n    activity: (lead) => ({\n      service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', repeatable: true,\n      body: { filterGroups: [{ filters: [{ propertyName: 'hs_object_id', operator: 'EQ', value: lead.crm_id }] }], limit: 1, properties: ['notes_last_updated'] },\n    }),\n    hasActivity(data, since) {\n      const found = data && data.results && data.results[0];\n      return Boolean(found && found.properties.notes_last_updated && Date.parse(found.properties.notes_last_updated) > Date.parse(since));\n    },\n    ping: () => ({ service: 'hubspot', method: 'POST', path: '/crm/v3/objects/contacts/search', body: { limit: 1, filterGroups: [] }, repeatable: true }),\n  },\n\n  dynamics: {\n    find(lead) {\n      if (lead.crm_id) return null;\n      const quote = (v) => \"'\" + String(v).replace(/'/g, \"''\") + \"'\";\n      const tests = [];\n      if (lead.email) tests.push('emailaddress1 eq ' + quote(lead.email));\n      if (lead.phone) tests.push('mobilephone eq ' + quote(lead.phone), 'telephone1 eq ' + quote(lead.phone));\n      if (!tests.length) return null;\n      return { service: 'dynamics', method: 'GET', path: '/api/data/v9.2/leads?$select=leadid&$top=1&$orderby=createdon%20asc&$filter=' + encodeURIComponent(tests.join(' or ')), repeatable: true };\n    },\n    foundId: (data) => (data && data.value && data.value[0] && data.value[0].leadid) || '',\n    fields(lead, config, qualified) {\n      const parts = String(lead.name || '').trim().split(/\\s+/);\n      const owner = ownerByName(config, lead.owner);\n      const all = {\n        firstname: parts[0].slice(0, 50), lastname: (parts.slice(1).join(' ') || (parts[0] ? '-' : 'Unknown')).slice(0, 50),\n        emailaddress1: lead.email, mobilephone: lead.phone,\n        subject: (qualified ? `[${lead.category} ${lead.score}/100] ` : '[unqualified] ') + (lead.summary || `Enquiry from ${lead.source}`),\n        description: [qualified ? `Why: ${lead.reason}` : '', qualified && lead.owner ? `Owner: ${lead.owner}` : '', `Source: ${lead.source}`, `LeadFlow id: ${lead.lead_id}`, '', lead.message].filter((l, i) => l || i > 3).join('\\n'),\n      };\n      if (qualified) {\n        all.leadqualitycode = lead.score >= config.alert_min_score ? 1 : lead.score >= 40 ? 2 : 3;\n        if (owner && owner.dynamics_user_id) all['ownerid@odata.bind'] = `/systemusers(${owner.dynamics_user_id})`;\n      }\n      return Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined && v !== ''));\n    },\n    write(lead, config, qualified, id) {\n      // PATCH to a known id creates or updates. Using our own lead id makes a repeated create harmless.\n      return { service: 'dynamics', method: 'PATCH', path: `/api/data/v9.2/leads(${id || lead.lead_id})`, body: this.fields(lead, config, qualified), repeatable: true };\n    },\n    conflictId: () => '',\n    writtenId: (response, id, lead) => id || lead.lead_id,\n    link: (id, config) => `${config.services.dynamics}/main.aspx?pagetype=entityrecord&etn=lead&id=${id}`,\n    activity: (lead) => ({\n      service: 'dynamics', method: 'GET', repeatable: true,\n      path: '/api/data/v9.2/activitypointers?$select=activityid&$top=1&$filter=' + encodeURIComponent(`_regardingobjectid_value eq ${lead.crm_id} and createdon gt ${lead.qualified_at}`),\n    }),\n    hasActivity: (data) => Boolean(data && data.value && data.value.length),\n    ping: () => ({ service: 'dynamics', method: 'GET', path: '/api/data/v9.2/WhoAmI', repeatable: true }),\n  },\n};\n\n\n// ---- this step ----\nconst { config, lead } = $('Start').first().json;\nconst r = $input.first().json;\nconst plan = $('Create or update').first().json;\nlet id = plan.id;\nif ($('Already there').isExecuted && $('Already there').first().json.conflict) id = $('Already there').first().json.id;\nif (r.ok) id = CRM[config.crm].writtenId(r, id, lead);\nreturn [{ json: r.ok\n  ? { crm_system: config.crm, crm_status: 'saved', crm_id: id, crm_link: CRM[config.crm].link(id, config), error: '' }\n  : { crm_system: config.crm, crm_status: 'failed', crm_id: lead.crm_id || '', crm_link: lead.crm_link || '', error: r.error } }];"
+      }
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Look for the person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look for the person": {
+      "main": [
+        [
+          {
+            "node": "Need to search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Need to search": {
+      "main": [
+        [
+          {
+            "node": "Search CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create or update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search CRM": {
+      "main": [
+        [
+          {
+            "node": "Create or update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create or update": {
+      "main": [
+        [
+          {
+            "node": "Safe to write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Safe to write": {
+      "main": [
+        [
+          {
+            "node": "Write to CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write to CRM": {
+      "main": [
+        [
+          {
+            "node": "Already there",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already there": {
+      "main": [
+        [
+          {
+            "node": "Update instead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update instead": {
+      "main": [
+        [
+          {
+            "node": "Update existing",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update existing": {
+      "main": [
+        [
+          {
+            "node": "CRM result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "leadflowErrors01"
+  }
+}
