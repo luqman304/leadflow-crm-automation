@@ -50,8 +50,9 @@ test('AI service down: retried with backoff, then safe default inside the minute
 
 test('Slack down: the alert goes by email instead', async () => {
   await s.faults({ slack: { status: 500 } });
-  await s.form(roof(5));
+  const { lead_id } = await s.form(roof(5));
   await s.until((x) => x.mail.some((m) => /To: ops@/.test(m.raw)), 'the fallback email');
+  assert.equal((await s.done(lead_id, 60)).status, 'qualified');
 });
 
 test('sheet down: the lead still reaches the CRM, the customer and the staff', async () => {
