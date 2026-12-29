@@ -6,6 +6,17 @@ owner when it matters. It runs on the client's own n8n.
 
 The businesses in this repository, Toit & Pierre Rénovation and Clinique Lumière, are fictional. All data is sample data.
 
+**Live:** https://leadflow-crm-automation.onrender.com (free hosting: the first visit can take a minute)
+
+Send an enquiry, then see the reply, the CRM record, the sheet and the staff alert it caused. Cut the CRM off and send
+another: the customer is still answered. Skip a day to see the reminders.
+
+**What is real there:** the workflow files in this repository, run step by step, one private copy per visitor.
+**What is not:** HubSpot, Google Sheets, Slack, WhatsApp and the mailbox are [stand-ins](sandbox/server.mjs), so nothing is
+sent. Without an Anthropic key on the server, keyword rules choose the category instead of the AI, and the page says so.
+n8n needs more memory than the free host has (about 640 MB against 512), so a [small runner](live/runner.mjs) executes the
+same files there. The same 18 end-to-end tests pass on that runner and on real n8n.
+
 ## How it works
 
 ```mermaid
@@ -104,6 +115,8 @@ Choose the clinic with `PROFILE=clinic`, the CRM with `CRM=hubspot` or `CRM=dyna
 
 ```bash
 npm test
+npm run test:live
+npm run test:site
 N8N_BIN=/path/to/n8n npm run test:e2e
 npm run evaluate
 ```
@@ -111,7 +124,12 @@ npm run evaluate
 - `npm test`: the logic on its own.
 - `test:e2e`: starts real n8n instances with these workflows, against [`sandbox/server.mjs`](sandbox/server.mjs), which copies
   the request formats of each service and can break any of them on demand. The ledger runs the real `Code.gs`.
+- `test:live`: the same end-to-end tests on the small runner behind the live page. It needs no n8n.
+- `test:site`: a visitor's path through the live page.
 - `evaluate`: sends the 20 scripted enquiries to the real model and checks for at least 18 correct categories.
+
+[CI](.github/workflows/ci.yml) runs all but the last on every push, with real n8n, and tests the live page in a container held
+to the free host's 512 MB of memory and 0.1 processor. `npm run live` starts the page on port 10000.
 
 ### Results
 

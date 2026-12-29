@@ -41,5 +41,5 @@ table { border-collapse: collapse; width: 100%; font-size: .9rem; }
 th, td { text-align: left; padding: .4rem .6rem .4rem 0; border-top: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
 th { border: 0; color: var(--soft); font-weight: 600; }
 .good { color: var(--good); } .bad { color: var(--bad); }
-@media (max-width: 60rem) { .columns { grid-template-columns: 1fr; } }
-@media (max-width: 40rem) { .results { grid-template-columns: 1fr; } h1 { font-size: 1.7rem; } }
+@media (max-width: 60rem) { .columns { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 40rem) { .results { grid-template-columns: minmax(0, 1fr); } h1 { font-size: 1.7rem; } }

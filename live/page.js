@@ -1,6 +1,6 @@
 const EXAMPLES = [
-  ['Leak, urgent', { name: 'Tom Baker', email: 'tom.baker@example.com', phone: '0611000001', whatsapp_opt_in: true, message: "Water is pouring through my bedroom ceiling after last night's storm. I need someone today please." }],
-  ['Quote, in French', { name: 'Claire Petit', email: 'claire.petit@example.com', phone: '0611000007', whatsapp_opt_in: false, message: "Bonjour, je souhaite un devis pour la rénovation complète d'une salle de bain de 6 m². Budget autour de 12 000 euros." }],
+  ['Leak, urgent', { name: 'Tom Baker', email: 'tom.baker@example.com', phone: '0639980001', whatsapp_opt_in: true, message: "Water is pouring through my bedroom ceiling after last night's storm. I need someone today please." }],
+  ['Quote, in French', { name: 'Claire Petit', email: 'claire.petit@example.com', phone: '0639980007', whatsapp_opt_in: false, message: "Bonjour, je souhaite un devis pour la rénovation complète d'une salle de bain de 6 m². Budget autour de 12 000 euros." }],
   ['Question', { name: 'Lucy Grant', email: 'lucy.grant@example.com', phone: '', whatsapp_opt_in: false, message: 'Hi, do you work in the Essonne area, and are you open on Saturdays?' }],
   ['Advert', { name: 'Growth Team', email: 'sales@seo.example', phone: '', whatsapp_opt_in: false, message: 'We offer guaranteed ranking on page one of Google. Buy 500 backlinks for your roofing website today, limited offer.' }],
 ];
