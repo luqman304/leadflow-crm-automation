@@ -8,6 +8,8 @@ The businesses in this repository, Toit & Pierre Rénovation and Clinique Lumiè
 
 **Live:** https://leadflow-crm-automation.onrender.com (free hosting: the first visit can take a minute)
 
+![The live site with HubSpot cut off: the customer is answered, the team is alerted, the lead is safe in the sheet](docs/live.jpg)
+
 Send an enquiry, then see the reply, the CRM record, the sheet and the staff alert it caused. Cut the CRM off and send
 another: the customer is still answered. Skip a day to see the reminders.
 
