@@ -9,6 +9,8 @@ import { provision } from '../scripts/provision.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export const LIGHT = process.env.ENGINE === 'live';
+
 export const SANDBOX_ENV = (port, smtp) => ({
   SHEETS_WEB_APP_URL: `http://127.0.0.1:${port}/sheets`, SHEETS_API_KEY: 'sandbox-sheets-key',
   HUBSPOT_BASE_URL: `http://127.0.0.1:${port}/hubspot`, HUBSPOT_TOKEN: 'sandbox-hubspot', HUBSPOT_PORTAL_ID: '1',
@@ -22,7 +24,7 @@ export const SANDBOX_ENV = (port, smtp) => ({
 
 export async function startSystem({ port, profile = 'home-services', env: extra = {}, migration = false }) {
   const bin = process.env.N8N_BIN;
-  if (!bin) throw new Error('Set N8N_BIN to an n8n 2.x executable');
+  if (!LIGHT && !bin) throw new Error('Set N8N_BIN to an n8n 2.x executable, or ENGINE=live to test the small runner');
   const work = fs.mkdtempSync(path.join(process.env.LEADFLOW_TMP || (await import('node:os')).tmpdir(), 'leadflow-'));
   const env = { ...SANDBOX_ENV(port + 1, port + 2), N8N_PUBLIC_URL: `http://127.0.0.1:${port}`, ...extra };
   const children = [];
@@ -39,17 +41,20 @@ export async function startSystem({ port, profile = 'home-services', env: extra 
     N8N_LOG_LEVEL: 'warn', GENERIC_TIMEZONE: 'Europe/Paris', WEBHOOK_URL: `http://127.0.0.1:${port}/`,
   };
   const cli = (...args) => execFileSync(bin, args, { env: { ...process.env, ...n8nEnv }, stdio: 'pipe' });
-  cli('import:credentials', '--input=' + path.join(work, 'credentials.json'));
-  cli('import:workflow', '--separate', '--input=' + path.join(work, 'workflows'));
-  for (const id of fs.readFileSync(path.join(work, 'workflow-ids.txt'), 'utf8').trim().split('\n')) cli('publish:workflow', '--id=' + id);
-  let n8n = run(bin, ['start'], n8nEnv, 'n8n.log');
+  if (LIGHT) run(process.execPath, [path.join(root, 'live/runner.mjs'), work], { PORT: String(port) }, 'runner.log');
+  else {
+    cli('import:credentials', '--input=' + path.join(work, 'credentials.json'));
+    cli('import:workflow', '--separate', '--input=' + path.join(work, 'workflows'));
+    for (const id of fs.readFileSync(path.join(work, 'workflow-ids.txt'), 'utf8').trim().split('\n')) cli('publish:workflow', '--id=' + id);
+    run(bin, ['start'], n8nEnv, 'n8n.log');
+  }
   const base = `http://127.0.0.1:${port}/webhook`, box = `http://127.0.0.1:${port + 1}`;
   const ready = async () => {
     for (let i = 0; i < 120; i++) {
       try { if ((await fetch(base + '/leadflow-health')).status === 200) return; } catch { /* not up yet */ }
       await sleep(500);
     }
-    throw new Error('n8n did not become healthy, see ' + work);
+    throw new Error('the workflows did not become healthy, see ' + work);
   };
   await ready();
   const post = (url, body) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

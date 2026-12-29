@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeadFlow: every enquiry answered in under a minute</title>
+<meta name="description" content="Send an enquiry to a sample roofing company and watch it being saved, sorted, answered and handed to an owner.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <strong>LeadFlow</strong>
+  <a href="https://github.com/luqman304/leadflow-crm-automation">Code on GitHub</a>
+</header>
+<main>
+  <h1>Write to a roofing company. See who answers.</h1>
+  <p class="lead">Toit &amp; Pierre Rénovation is a sample business. Your enquiry goes through the same workflow files a client runs in n8n:
+    saved, sorted, answered, put in the CRM and given to an owner.</p>
+  <p class="note" id="note">HubSpot, Google Sheets, Slack, WhatsApp and the mailbox are stand-ins on this server, so nothing is really sent.
+    <span id="sorter"></span> Your visit is private and erased after 30 minutes.</p>
+
+  <div class="columns">
+    <section class="form">
+      <h2>Your enquiry</h2>
+      <div class="examples" id="examples" role="group" aria-label="Fill in an example"></div>
+      <form id="form">
+        <label>Name <input name="name" maxlength="120" autocomplete="off" required></label>
+        <label>Email <input name="email" type="email" maxlength="254" autocomplete="off"></label>
+        <label>Phone <input name="phone" type="tel" maxlength="40" autocomplete="off"></label>
+        <label>What do you need? English or French <textarea name="message" rows="5" maxlength="2000" required></textarea></label>
+        <label class="check"><input type="checkbox" name="whatsapp_opt_in"> <span>You may answer me on WhatsApp</span></label>
+        <button class="main">Send</button>
+        <p id="status" role="status"></p>
+      </form>
+      <h2>Try to break it</h2>
+      <p class="small">After your first enquiry, cut off the CRM and send another one. Or skip a day and see who gets reminded.</p>
+      <div class="actions">
+        <button type="button" id="crm" disabled>Cut off HubSpot</button>
+        <button type="button" id="day" disabled>Skip ahead one day</button>
+      </div>
+    </section>
+
+    <section class="results" aria-live="polite">
+      <article class="wide"><h2>What ran <span id="took"></span></h2><ol id="steps"><li class="empty">The steps appear here when you press Send.</li></ol></article>
+      <article><h2>Customer's inbox</h2><div id="mail"><p class="empty">No message yet.</p></div></article>
+      <article><h2>Slack, #leads</h2><div id="slack"><p class="empty">No alert yet.</p></div></article>
+      <article class="wide"><h2>Google Sheet, tab Leads</h2><div class="scroll"><table>
+        <thead><tr><th>Name</th><th>Category</th><th>Score</th><th>Owner</th><th>Answered in</th><th>CRM</th><th>Status</th></tr></thead>
+        <tbody id="sheet"><tr><td colspan="7" class="empty">No row yet.</td></tr></tbody></table></div></article>
+      <article class="wide"><h2>HubSpot contacts</h2><div id="contacts"><p class="empty">No contact yet.</p></div></article>
+    </section>
+  </div>
+</main>
+<script src="page.js"></script>
+</body>
+</html>

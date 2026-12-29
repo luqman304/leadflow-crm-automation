@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - run: npm test
+      - run: npm run test:live
+      - run: npm run test:site
+  n8n:
+    # The same end to end tests on real n8n.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - run: npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/n8n" n8n@2.50.20
+      - run: N8N_BIN="$RUNNER_TEMP/n8n/node_modules/.bin/n8n" npm run test:e2e
+  image:
+    # The live site has to fit a free server: 512 MB and a tenth of a processor.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t leadflow-live .
+      - run: docker run -d --name live -p 10000:10000 --memory 512m --cpus 0.1 leadflow-live
+      - run: for i in $(seq 60); do curl -fs localhost:10000/healthz && exit 0; sleep 1; done; docker logs live; exit 1
+      - run: SITE=http://localhost:10000 npm run test:site
+      - run: docker stats --no-stream live; test "$(docker inspect -f '{{.State.OOMKilled}}' live)" = false

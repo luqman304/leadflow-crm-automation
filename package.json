@@ -9,6 +9,9 @@
     "provision": "node scripts/provision.mjs",
     "test": "node --test tests/unit.test.mjs",
     "test:e2e": "node --test --test-concurrency=4 tests/e2e-enquiries.test.mjs tests/e2e-failures.test.mjs tests/e2e-dynamics.test.mjs tests/e2e-followup.test.mjs",
+    "test:live": "ENGINE=live npm run test:e2e",
+    "test:site": "node --test tests/site.test.mjs",
+    "live": "node live/server.mjs",
     "evaluate": "node scripts/evaluate.mjs"
   }
 }

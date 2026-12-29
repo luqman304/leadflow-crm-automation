@@ -1,9 +1,9 @@
-// The 20 scripted enquiries of the acceptance test, through real n8n, HubSpot format.
+// The 20 scripted enquiries of the acceptance test, HubSpot format.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { startSystem, sleep } from './harness.mjs';
+import { LIGHT, startSystem, sleep } from './harness.mjs';
 
 const enquiries = JSON.parse(fs.readFileSync(new URL('./enquiries.json', import.meta.url), 'utf8'));
 let s;
@@ -43,7 +43,7 @@ test('20 enquiries: none lost, none duplicated, all answered in time', async () 
   const times = answered.map((l) => l.reply_seconds).sort((a, b) => a - b);
   const median = times[Math.floor(times.length / 2)];
   assert.ok(median < 60);
-  fs.writeFileSync(new URL('./results/pipeline.json', import.meta.url), JSON.stringify({
+  if (!LIGHT) fs.writeFileSync(new URL('./results/pipeline.json', import.meta.url), JSON.stringify({
     measured_at: new Date().toISOString(), environment: 'local n8n against the sandbox, AI and vendor delays not included',
     enquiries: 20, leads_lost: 0, duplicate_contacts: 0, replies_sent: answered.length, call_needed_alerts: silent.length, median_reply_seconds: median, slowest_reply_seconds: times.at(-1) }, null, 2) + '\n');
 });
